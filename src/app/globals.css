@@ -1,0 +1,70 @@
+@import "tailwindcss";
+
+@variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-amiri: var(--font-amiri);
+}
+
+@layer base {
+  html {
+    direction: rtl;
+  }
+  body {
+    background: oklch(0.97 0.005 120 85);
+    color: oklch(0.3 0.01 264 4);
+  }
+  .dark body {
+    background: oklch(0.2 0.02 280 10);
+    color: oklch(0.85 0.01 264 4);
+  }
+  body {
+    font-family: var(--font-amiri), serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+  ::-webkit-scrollbar {
+    width: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: oklch(0.7 0.01 264 4);
+    border-radius: 9999px;
+  }
+  .dark ::-webkit-scrollbar-thumb {
+    background: oklch(0.35 0.02 264 8);
+  }
+  * {
+    border-color: rgb(0 0 0 / 0.1);
+  }
+  .dark * {
+    border-color: rgb(255 255 255 / 0.1);
+  }
+}
+
+.uthmani-text {
+  font-family: var(--font-amiri), serif;
+  font-size: 1.6rem;
+  line-height: 2.4;
+  letter-spacing: 0;
+}
+
+input[type="range"] {
+  -webkit-appearance: none;
+  height: 4px;
+  background: oklch(0.85 0.01 264 4);
+  border-radius: 9999px;
+}
+.dark input[type="range"] {
+  background: oklch(0.35 0.02 264 8);
+}
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  background: oklch(0.55 0.15 155 5);
+  border-radius: 50%;
+  cursor: pointer;
+}
