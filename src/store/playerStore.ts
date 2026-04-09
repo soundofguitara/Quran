@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { PlayerState, PlayerActions, Reciter } from '@/types';
+import type { PlayerState, PlayerActions, Reciter, AyahTimingWithWords } from '@/types';
 
 interface CombinedState extends PlayerState, PlayerActions {}
 
@@ -22,12 +22,14 @@ export const usePlayerStore = create<CombinedState>()((set) => ({
   previousVolume: 1,
   isMuted: false,
   isLoading: false,
-  currentAyahTimings: null as Array<{ start: number; end: number }> | null,
+  currentAyahTimings: null as AyahTimingWithWords[] | null,
   error: null,
+  quranComAudioUrl: null,
+  activeWord: null,
 
-  setSurah: (surah) => set(() => ({ currentSurah: surah, currentAyah: 1 })),
-  setAyah: (ayah) => set(() => ({ currentAyah: ayah })),
-  setReciter: (reciter) => set(() => ({ currentReciter: reciter })),
+  setSurah: (surah) => set(() => ({ currentSurah: surah, currentAyah: 1, activeWord: null })),
+  setAyah: (ayah) => set(() => ({ currentAyah: ayah, activeWord: null })),
+  setReciter: (reciter) => set(() => ({ currentReciter: reciter, quranComAudioUrl: null })),
 
   play: () => set(() => ({ isPlaying: true })),
   pause: () => set(() => ({ isPlaying: false })),
@@ -38,7 +40,7 @@ export const usePlayerStore = create<CombinedState>()((set) => ({
 
   setSpeed: (speed) => set(() => ({ playbackSpeed: speed })),
 
-  setVolume: (volume) => set((state) => ({
+  setVolume: (volume) => set(() => ({
     volume,
     isMuted: volume === 0,
   })),
@@ -75,6 +77,9 @@ export const usePlayerStore = create<CombinedState>()((set) => ({
 
   updateTime: (time, duration) => set(() => ({ currentTime: time, duration })),
 
+  setQuranComAudioUrl: (url) => set(() => ({ quranComAudioUrl: url })),
+  setActiveWord: (word) => set(() => ({ activeWord: word })),
+
   resetPlayer: () => set(() => ({
     currentSurah: null,
     currentAyah: 0,
@@ -82,5 +87,7 @@ export const usePlayerStore = create<CombinedState>()((set) => ({
     currentTime: 0,
     duration: 0,
     error: null,
+    quranComAudioUrl: null,
+    activeWord: null,
   })),
 }));

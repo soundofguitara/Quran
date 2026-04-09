@@ -1,14 +1,9 @@
-import type { Reciter, Ayah } from '@/types';
-import { findEveryAyahTimingId } from './reciter-edition-map';
+import type { Reciter, Ayah, AyahTimingWithWords, WordSegment } from '@/types';
+import { findEveryAyahTimingId, findQuranComReciterId } from './reciter-edition-map';
 import { generateEstimatedTimings } from './audio-timings';
-import { API_BASE_V2 } from './constants';
 
 /**
  * Canonical ayah counts per surah — used to validate timing files.
- * EveryAyah's timing files have N-1 boundaries and 1 surah-end marker for N ayahs
- * (i.e., N lines total for N ayahs when using end-of-ayah interpretation,
- * or N+1 lines for N ayahs in boundary-point format).
- * Surahs 58 and 107 are known to have mismatched timing files.
  */
 const CANONICAL_AYAH_COUNTS: Record<number, number> = {
   1: 7, 2: 286, 3: 200, 4: 176, 5: 120, 6: 165, 7: 206, 8: 75, 9: 129,
@@ -27,28 +22,115 @@ const CANONICAL_AYAH_COUNTS: Record<number, number> = {
   106: 4, 107: 7, 108: 3, 109: 6, 110: 3, 111: 5, 112: 4, 113: 5, 114: 6,
 };
 
+// ─── In-Memory Cache ─────────────────────────────────────────────────────
+interface CachedTimingResult {
+  timings: AyahTimingWithWords[];
+  audioUrl: string | null;
+}
+
+const timingCache = new Map<string, CachedTimingResult>();
+
+function getCacheKey(reciterIdentifier: string, surahNumber: number): string {
+  return `${reciterIdentifier}::${surahNumber}`;
+}
+
+// ─── Tier 1: Quran.com V4 API with Word Segments ─────────────────────────
 /**
- * Fetch ayah timings from EveryAyah's timing file endpoint.
- *
- * EveryAyah provides ZIP files with per-reciter, per-surah timing data:
- *   https://everyayah.com/data/timings_files/{timingId}.zip
- *
- * Each ZIP contains text files named by surah (001.txt – 114.txt).
- * Each line is a cumulative millisecond timestamp — the END of that ayah's recitation.
- *
- * Format: For N ayahs, the file has N lines (end-of-ayah timestamps):
- *   line[0] = end of ayah 1
- *   line[1] = end of ayah 2
- *   ...
- *   line[N-1] = end of ayah N (= last recited ayah)
- *
- * Returns: Array of { start, end } in seconds, exactly N entries for N ayahs.
+ * Fetch ayah timings from Quran.com V4 chapter_recitations API.
+ * 
+ * Returns:
+ * - Verse-level timestamps with word-level segments
+ * - The matching audio_url from Quran.com (critical for sync accuracy)
+ * 
+ * The segments array format is: [word_index, start_ms, end_ms]
+ * These are absolute millisecond positions within the FULL CHAPTER audio file.
  */
+async function fetchQuranComChapterTimings(
+  surahNumber: number,
+  quranComReciterId: number,
+  expectedAyahCount: number
+): Promise<{ timings: AyahTimingWithWords[]; audioUrl: string } | null> {
+  try {
+    const res = await fetch(
+      `/api/timings?reciterId=${quranComReciterId}&chapter=${surahNumber}`,
+      { signal: AbortSignal.timeout(8000) }
+    );
+    if (!res.ok) return null;
+
+    const data = await res.json();
+    const audioFile = data?.audio_file;
+    const timestamps = audioFile?.timestamps;
+    const audioUrl = audioFile?.audio_url;
+
+    if (!timestamps || !Array.isArray(timestamps) || !audioUrl) {
+      console.warn('[Timing] Quran.com: missing timestamps or audio_url');
+      return null;
+    }
+
+    // Filter and sort timestamps for this chapter
+    const chapterTimestamps = timestamps
+      .filter((t: { verse_key: string }) => {
+        const [surah] = t.verse_key.split(':').map(Number);
+        return surah === surahNumber;
+      })
+      .sort((a: { verse_key: string }, b: { verse_key: string }) => {
+        const [, aVerse] = a.verse_key.split(':').map(Number);
+        const [, bVerse] = b.verse_key.split(':').map(Number);
+        return aVerse - bVerse;
+      });
+
+    if (chapterTimestamps.length === 0) return null;
+
+    if (chapterTimestamps.length !== expectedAyahCount) {
+      console.warn(
+        `[Timing] Quran.com: got ${chapterTimestamps.length} timestamps, expected ${expectedAyahCount}`
+      );
+    }
+
+    // Convert to AyahTimingWithWords (ms → seconds)
+    const timings: AyahTimingWithWords[] = chapterTimestamps.map(
+      (t: { timestamp_from: number; timestamp_to: number; segments?: number[][] }) => {
+        const ayahTiming: AyahTimingWithWords = {
+          start: t.timestamp_from / 1000,
+          end: t.timestamp_to / 1000,
+        };
+
+        // Extract word-level segments if available
+        if (t.segments && Array.isArray(t.segments)) {
+          const words: WordSegment[] = [];
+          for (const seg of t.segments) {
+            // segment format: [word_index, start_ms, end_ms]
+            // Some segments may be incomplete (just [word_index]) — skip those
+            if (seg.length >= 3 && typeof seg[1] === 'number' && typeof seg[2] === 'number') {
+              words.push({
+                wordIndex: seg[0],
+                startSec: seg[1] / 1000,
+                endSec: seg[2] / 1000,
+              });
+            }
+          }
+          if (words.length > 0) {
+            ayahTiming.words = words;
+          }
+        }
+
+        return ayahTiming;
+      }
+    );
+
+    return { timings, audioUrl };
+  } catch (err) {
+    console.warn('[Timing] Quran.com fetch failed:', err);
+    return null;
+  }
+}
+
+// ─── Tier 2: EveryAyah ZIP Timing Files ─────────────────────────────────
 export async function fetchEveryAyahTimings(
   surahNumber: number,
   timingId: string,
   expectedAyahCount: number
-): Promise<Array<{ start: number; end: number }> | null> {
+): Promise<AyahTimingWithWords[] | null> {
   const surahPadded = String(surahNumber).padStart(3, '0');
   const zipUrl = `https://everyayah.com/data/timings_files/${timingId}.zip`;
 
@@ -67,24 +149,19 @@ export async function fetchEveryAyahTimings(
     const rawText = await entry.text();
     const lines = rawText.trim().split(/\r?\n/).map(Number);
 
-    // Validate: timing file must have the expected number of ayah entries
-    // Some timing files use N+1 format (N ayahs + 1 surah-end marker)
     const isNPlus1Format = lines.length === expectedAyahCount + 1;
     const isExactFormat = lines.length === expectedAyahCount;
 
     if (!isNPlus1Format && !isExactFormat) {
       console.warn(
-        `[Timing] Surah ${surahNumber} timing lines (${lines.length}) != expected ayah count (${expectedAyahCount}) — skipping EveryAyah timings`
+        `[Timing] Surah ${surahNumber} timing lines (${lines.length}) != expected (${expectedAyahCount})`
       );
       return null;
     }
 
-    // Use only the first N entries (discard surah-end marker if present)
     const ayahTimings = isNPlus1Format ? lines.slice(0, -1) : lines;
 
-    // Convert cumulative ms timestamps to [start, end] intervals in seconds
-    // Each line marks the END of that ayah's recitation
-    const timings: Array<{ start: number; end: number }> = [];
+    const timings: AyahTimingWithWords[] = [];
     for (let i = 0; i < ayahTimings.length; i++) {
       timings.push({
         start: i === 0 ? 0 : ayahTimings[i - 1] / 1000,
@@ -98,83 +175,83 @@ export async function fetchEveryAyahTimings(
   }
 }
 
+// ─── Main Entry Point ───────────────────────────────────────────────────
 /**
- * Fallback: try Al-Quran Cloud V2 API for segment data.
- * This API may be unreliable (frequently returns 500).
- * If it returns, timings are scaled to match the actual surah duration.
- */
-async function fetchAlQuranCloudTimings(
-  surahNumber: number,
-  expectedAyahCount: number,
-  surahDuration: number
-): Promise<Array<{ start: number; end: number }> | null> {
-  try {
-    const res = await fetch(
-      `${API_BASE_V2}/surah/${surahNumber}/ar.abdulbasitmurattal/editions/quran-uthmani`,
-      { signal: AbortSignal.timeout(5000) }
-    );
-    if (!res.ok) return null;
-    const json = await res.json();
-    const segments = json.data?.[0]?.audioSegments?.segments;
-    if (!segments || segments.length !== expectedAyahCount) return null;
-
-    let timings = segments.map((seg: { timestamp: number; duration: number }) => ({
-      start: seg.timestamp,
-      end: seg.timestamp + seg.duration,
-    }));
-
-    // Scale to match the actual surah duration if different
-    const lastEnd = timings[timings.length - 1].end;
-    if (surahDuration > 0 && lastEnd > 0 && Math.abs(lastEnd - surahDuration) > 2) {
-      const scale = surahDuration / lastEnd;
-      timings = timings.map((t: { start: number; end: number }) => ({
-        start: t.start * scale,
-        end: t.end * scale,
-      }));
-    }
-
-    return timings;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * 3-tier timing system for ayah-level audio sync:
+ * 3-tier timing system for audio sync:
  *
- * ┌─ Tier 1 ─┐ EveryAyah per-reciter timing file (exact ms, 27 reciters)
- * ┌─ Tier 2 ─┐ Al-Quran Cloud V2 segment data (scaled proxy)
+ * ┌─ Tier 1 ─┐ Quran.com V4 API (verse + word-level ms, 12 reciters)
+ *               → Also returns the correct audio_url to use
+ * ┌─ Tier 2 ─┐ EveryAyah per-reciter timing ZIP (verse-level, ~26 reciters)
  * ┌─ Tier 3 ─┐ Text-length proportional estimation (always works)
  *
- * Returns array of { start, end } in seconds, exactly matching the ayah count.
+ * Returns: { timings, audioUrl }
+ * - timings: array of AyahTimingWithWords (with optional word segments)
+ * - audioUrl: Quran.com audio URL if Tier 1, null otherwise
  */
 export async function fetchAyahTimings(
   surahNumber: number,
   ayahs: Pick<Ayah, 'text'>[],
   reciter: Reciter | null,
   surahDuration: number
-): Promise<Array<{ start: number; end: number }>> {
+): Promise<CachedTimingResult> {
   const expectedCount = ayahs.length;
 
-  // Tier 1: EveryAyah per-reciter exact timing files
+  // ── Check cache first ──
+  const reciterKey = reciter
+    ? `${reciter.server}::${reciter.name ?? ''}`
+    : '_none_';
+  const cacheKey = getCacheKey(reciterKey, surahNumber);
+  const cached = timingCache.get(cacheKey);
+  if (cached && cached.timings.length === expectedCount) {
+    return cached;
+  }
+
+  // ── Tier 1: Quran.com V4 API (with word segments + matching audio) ──
   if (reciter) {
-    const timingId = findEveryAyahTimingId({ server: reciter.server, name: reciter.name });
-    if (timingId) {
-      const timings = await fetchEveryAyahTimings(surahNumber, timingId, expectedCount);
-      if (timings && timings.length === expectedCount) {
-        return timings;
+    const quranComId = findQuranComReciterId({ server: reciter.server, name: reciter.name });
+    if (quranComId) {
+      console.log(`[Timing] Trying Quran.com V4 (reciter=${quranComId}) for surah ${surahNumber}`);
+      const result = await fetchQuranComChapterTimings(surahNumber, quranComId, expectedCount);
+      if (result && result.timings.length === expectedCount) {
+        console.log(`[Timing] ✅ Quran.com V4 — ${result.timings.length} ayahs, audio: ${result.audioUrl}`);
+        const cacheEntry: CachedTimingResult = {
+          timings: result.timings,
+          audioUrl: result.audioUrl,
+        };
+        timingCache.set(cacheKey, cacheEntry);
+        return cacheEntry;
       }
     }
   }
 
-  // Tier 2: Al-Quran Cloud segment data (proxy, scaled to actual duration)
-  if (surahDuration > 0) {
-    const timings = await fetchAlQuranCloudTimings(surahNumber, expectedCount, surahDuration);
-    if (timings && timings.length === expectedCount) {
-      return timings;
+  // ── Tier 2: EveryAyah per-reciter exact timing files ──
+  if (reciter) {
+    const timingId = findEveryAyahTimingId({ server: reciter.server, name: reciter.name });
+    if (timingId) {
+      console.log(`[Timing] Trying EveryAyah (${timingId}) for surah ${surahNumber}`);
+      const timings = await fetchEveryAyahTimings(surahNumber, timingId, expectedCount);
+      if (timings && timings.length === expectedCount) {
+        console.log(`[Timing] ✅ EveryAyah — ${timings.length} ayahs`);
+        const cacheEntry: CachedTimingResult = { timings, audioUrl: null };
+        timingCache.set(cacheKey, cacheEntry);
+        return cacheEntry;
+      }
     }
   }
 
-  // Tier 3: Text-length proportional estimation
-  return generateEstimatedTimings(ayahs, surahDuration || 600);
+  // ── Tier 3: Text-length proportional estimation ──
+  console.log(`[Timing] ⚡ Using text-length estimation for surah ${surahNumber}`);
+  const estimated = generateEstimatedTimings(ayahs, surahDuration || 600);
+  // Convert to AyahTimingWithWords (no word segments)
+  const timings: AyahTimingWithWords[] = estimated.map(t => ({ start: t.start, end: t.end }));
+  const cacheEntry: CachedTimingResult = { timings, audioUrl: null };
+  timingCache.set(cacheKey, cacheEntry);
+  return cacheEntry;
+}
+
+/**
+ * Clear the timing cache — useful when the user changes the reciter.
+ */
+export function clearTimingCache(): void {
+  timingCache.clear();
 }

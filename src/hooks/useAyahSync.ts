@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { usePlayerStore } from '@/store/playerStore';
-import { fetchAyahTimings } from '@/lib/timing-manager';
+import { fetchAyahTimings, clearTimingCache } from '@/lib/timing-manager';
+import { findQuranComReciterId } from '@/lib/reciter-edition-map';
+import type { AyahTimingWithWords } from '@/types';
 
 interface UseAyahSyncOptions {
   surahData: {
@@ -11,98 +13,168 @@ interface UseAyahSyncOptions {
 
 export function useAyahSync({ surahData }: UseAyahSyncOptions) {
   const [activeAyah, setActiveAyah] = useState(1);
-  const { currentTime, duration, isPlaying, currentReciter } = usePlayerStore();
-  const timingsRef = useRef<Array<{ start: number; end: number }> | null>(null);
-  const activeRef = useRef<number>(1);
+  const [activeWord, setActiveWord] = useState<number | null>(null);
+  const {
+    currentTime, duration, isPlaying, currentReciter,
+    setQuranComAudioUrl, setActiveWord: setStoreActiveWord,
+  } = usePlayerStore();
+
+  const timingsRef = useRef<AyahTimingWithWords[] | null>(null);
+  const activeAyahRef = useRef<number>(1);
+  const activeWordRef = useRef<number | null>(null);
   const fetchingRef = useRef(false);
 
-  // Fetch timing data when surah or reciter changes
+  // Track what data the timings were fetched for
+  const timingKeyRef = useRef<string>('');
+
+  // For Quran.com reciters, key does NOT depend on duration (timing data is absolute ms)
+  // For other reciters, key depends on duration (for estimation)
+  function buildTimingKey(
+    surahNum: number,
+    reciterServer: string | undefined,
+    isQuranCom: boolean,
+    dur: number
+  ) {
+    return `${surahNum}::${reciterServer ?? ''}::${isQuranCom ? 'qcom' : Math.floor(dur)}`;
+  }
+
+  // Clear cache when reciter changes so fresh data is fetched
+  useEffect(() => {
+    clearTimingCache();
+    timingsRef.current = null;
+    timingKeyRef.current = '';
+    setQuranComAudioUrl(null);
+  }, [currentReciter, setQuranComAudioUrl]);
+
+  // Fetch timing data when surah, reciter, or duration changes
   useEffect(() => {
     if (!surahData || !currentReciter) {
       timingsRef.current = null;
+      timingKeyRef.current = '';
       setActiveAyah(1);
-      activeRef.current = 1;
+      activeAyahRef.current = 1;
+      setActiveWord(null);
+      activeWordRef.current = null;
       fetchingRef.current = false;
       return;
     }
 
+    const isQuranComReciter = !!findQuranComReciterId({
+      server: currentReciter.server,
+      name: currentReciter.name,
+    });
+
+    // For non-Quran.com reciters, we need duration for Tier 2/3 estimation
+    if (!isQuranComReciter && duration <= 0) return;
+
+    const key = buildTimingKey(surahData.number, currentReciter.server, isQuranComReciter, duration);
+
+    // Already fetched for this exact combination
+    if (timingKeyRef.current === key && timingsRef.current) return;
+
+    // Already fetching
+    if (fetchingRef.current) return;
+
     // Reset state
     setActiveAyah(1);
-    activeRef.current = 1;
-    fetchingRef.current = false;
-
-    // If we already have audio duration, fetch real timings now
-    if (duration > 0) {
-      const dur = duration;
-      const reciter = currentReciter;
-      const surah = surahData;
-      const ayahs = surahData.ayahs;
-      const num = surahData.number;
-
-      fetchingRef.current = true;
-      fetchAyahTimings(num, ayahs, reciter, dur)
-        .then((newTimings) => {
-          if (newTimings.length > 0) {
-            timingsRef.current = newTimings;
-          }
-        })
-        .finally(() => {
-          fetchingRef.current = false;
-        });
-    }
-  }, [surahData, currentReciter]);
-
-  // Attempt timing fetch when audio first loads (duration becomes known)
-  useEffect(() => {
-    if (!surahData || !currentReciter || duration <= 0 || fetchingRef.current) return;
-    if (timingsRef.current && timingsRef.current.length === surahData.ayahs.length) return;
-
+    activeAyahRef.current = 1;
+    setActiveWord(null);
+    activeWordRef.current = null;
     fetchingRef.current = true;
-    fetchAyahTimings(surahData.number, surahData.ayahs, currentReciter, duration)
-      .then((newTimings) => {
-        if (newTimings.length > 0) {
-          timingsRef.current = newTimings;
+
+    const surahNum = surahData.number;
+    const ayahs = surahData.ayahs;
+    const reciter = currentReciter;
+    const dur = duration;
+
+    fetchAyahTimings(surahNum, ayahs, reciter, dur)
+      .then((result) => {
+        if (result.timings.length > 0) {
+          timingsRef.current = result.timings;
+          timingKeyRef.current = key;
+
+          // Set the Quran.com audio URL if available
+          if (result.audioUrl) {
+            setQuranComAudioUrl(result.audioUrl);
+          }
         }
+      })
+      .catch((err) => {
+        console.error('[AyahSync] Failed to fetch timings:', err);
       })
       .finally(() => {
         fetchingRef.current = false;
       });
-  }, [surahData, currentReciter, duration]);
+  }, [surahData, currentReciter, duration, setQuranComAudioUrl]);
 
-  // Map current time to active ayah — depends ONLY on currentTime, surahData
+  // Map current time to active ayah + word
   useEffect(() => {
     if (!surahData || !timingsRef.current || surahData.ayahs.length === 0) return;
 
     const timings = timingsRef.current;
     const lastEnd = timings[timings.length - 1].end;
 
+    // After the last ayah
     if (currentTime >= lastEnd) {
-      setActiveAyah(surahData.ayahs.length);
-      activeRef.current = surahData.ayahs.length;
+      if (activeAyahRef.current !== surahData.ayahs.length) {
+        activeAyahRef.current = surahData.ayahs.length;
+        setActiveAyah(surahData.ayahs.length);
+      }
+      if (activeWordRef.current !== null) {
+        activeWordRef.current = null;
+        setActiveWord(null);
+        setStoreActiveWord(null);
+      }
       return;
     }
 
-    // Binary search
+    // Binary search for the active ayah
     let left = 0;
     let right = timings.length - 1;
-    let found = 0;
+    let foundIdx = 0;
 
     while (left <= right) {
       const mid = Math.floor((left + right) / 2);
       if (timings[mid].start <= currentTime) {
-        found = mid;
+        foundIdx = mid;
         left = mid + 1;
       } else {
         right = mid - 1;
       }
     }
 
-    const newAyah = found + 1; // 1-indexed
-    if (newAyah !== activeRef.current && newAyah <= surahData.ayahs.length) {
-      activeRef.current = newAyah;
+    const newAyah = foundIdx + 1; // 1-indexed
+
+    // Update ayah
+    if (newAyah !== activeAyahRef.current && newAyah <= surahData.ayahs.length) {
+      activeAyahRef.current = newAyah;
       setActiveAyah(newAyah);
     }
-  }, [currentTime, surahData]);
+
+    // Word-level sync within the active ayah
+    const ayahTiming = timings[foundIdx];
+    if (ayahTiming.words && ayahTiming.words.length > 0) {
+      let newWord: number | null = null;
+      for (let i = ayahTiming.words.length - 1; i >= 0; i--) {
+        if (currentTime >= ayahTiming.words[i].startSec) {
+          newWord = ayahTiming.words[i].wordIndex;
+          break;
+        }
+      }
+
+      if (newWord !== activeWordRef.current) {
+        activeWordRef.current = newWord;
+        setActiveWord(newWord);
+        setStoreActiveWord(newWord);
+      }
+    } else {
+      if (activeWordRef.current !== null) {
+        activeWordRef.current = null;
+        setActiveWord(null);
+        setStoreActiveWord(null);
+      }
+    }
+  }, [currentTime, surahData, setStoreActiveWord]);
 
   // Auto-scroll to active ayah during playback
   useEffect(() => {
@@ -113,7 +185,7 @@ export function useAyahSync({ surahData }: UseAyahSyncOptions) {
     }
   }, [activeAyah, isPlaying]);
 
-  // Get the start time for a specific ayah number (for double-click to play)
+  // Get the start time (for double-click to play)
   const getAyahStartTime = useCallback((ayahNumber: number): number => {
     if (!timingsRef.current || timingsRef.current.length === 0) return 0;
     const idx = ayahNumber - 1;
@@ -121,5 +193,5 @@ export function useAyahSync({ surahData }: UseAyahSyncOptions) {
     return Math.max(timingsRef.current[idx].start, 0);
   }, []);
 
-  return { activeAyah, setActiveAyah, getAyahStartTime };
+  return { activeAyah, setActiveAyah, activeWord, getAyahStartTime };
 }

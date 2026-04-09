@@ -3,6 +3,26 @@ export interface AyahTiming {
   end: number;
 }
 
+/** Word-level segment within the full chapter audio */
+export interface WordSegment {
+  /** 1-based word index within the ayah */
+  wordIndex: number;
+  /** Start time in seconds within the full chapter audio */
+  startSec: number;
+  /** End time in seconds within the full chapter audio */
+  endSec: number;
+}
+
+/** Complete timing data for a single ayah including word segments */
+export interface AyahTimingWithWords {
+  /** Ayah start time in seconds */
+  start: number;
+  /** Ayah end time in seconds */
+  end: number;
+  /** Word-level segments if available */
+  words?: WordSegment[];
+}
+
 export interface Surah {
   number: number;
   name: string;
@@ -55,9 +75,13 @@ export interface PlayerState {
   volume: number;
   previousVolume: number;
   isMuted: boolean;
-  currentAyahTimings: Array<{ start: number; end: number }> | null;
+  currentAyahTimings: AyahTimingWithWords[] | null;
   isLoading: boolean;
   error: string | null;
+  /** The Quran.com audio URL when available (overrides mp3quran.net) */
+  quranComAudioUrl: string | null;
+  /** Currently active word index (1-based) within the active ayah */
+  activeWord: number | null;
 }
 
 export interface PlayerActions {
@@ -73,9 +97,11 @@ export interface PlayerActions {
   mute: () => void;
   unmute: () => void;
   toggleMute: () => void;
-  setCurrentAyahTimings: (timings: Array<{ start: number; end: number }> | null) => void;
+  setCurrentAyahTimings: (timings: AyahTimingWithWords[] | null) => void;
   setLoading: (loading: boolean) => void;
   setError: (error: string | null) => void;
   updateTime: (time: number, duration: number) => void;
   resetPlayer: () => void;
+  setQuranComAudioUrl: (url: string | null) => void;
+  setActiveWord: (word: number | null) => void;
 }

@@ -1,7 +1,8 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useMemo } from 'react';
 import { usePlayerStore } from '@/store/playerStore';
+import { hasExactTimings } from '@/lib/reciter-edition-map';
 import type { Reciter } from '@/types';
 
 interface ReciterSelectorProps {
@@ -14,6 +15,15 @@ export default function ReciterSelector({ reciters }: ReciterSelectorProps) {
   const [filteredList, setFilteredList] = useState<Reciter[]>([]);
 
   const allReciters = useRef(reciters);
+
+  // Pre-compute sync status for all reciters (only re-runs when reciters change)
+  const syncStatusMap = useMemo(() => {
+    const map = new Map<number, 'qurancom' | 'everyayah' | null>();
+    for (const r of reciters) {
+      map.set(r.id, hasExactTimings({ server: r.server, name: r.name }));
+    }
+    return map;
+  }, [reciters]);
 
   useEffect(() => {
     const valid = reciters.filter((r) => r.server && r.server.trim() !== '');
@@ -37,8 +47,13 @@ export default function ReciterSelector({ reciters }: ReciterSelectorProps) {
       <div className="p-4 border-b border-gray-100 dark:border-slate-700">
         <h2 className="text-lg font-bold text-gray-800 dark:text-gray-200 mb-3">القرّاء</h2>
         {currentReciter && (
-          <div className="text-xs text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-900/30 px-3 py-1.5 rounded-lg mb-3">
-            القارئ الحالي: {currentReciter.name}
+          <div className="text-xs text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-900/30 px-3 py-1.5 rounded-lg mb-3 flex items-center gap-2">
+            <span>القارئ الحالي: {currentReciter.name}</span>
+            {syncStatusMap.get(currentReciter.id) && (
+              <span className="inline-flex items-center gap-1 text-[10px] bg-emerald-200 dark:bg-emerald-800 text-emerald-800 dark:text-emerald-200 px-1.5 py-0.5 rounded-full font-semibold">
+                مزامنة دقيقة
+              </span>
+            )}
           </div>
         )}
         <div className="relative">
@@ -65,6 +80,7 @@ export default function ReciterSelector({ reciters }: ReciterSelectorProps) {
           <div className="grid gap-1">
             {filteredList.map((reciter) => {
               const isActive = currentReciter?.id === reciter.id;
+              const syncStatus = syncStatusMap.get(reciter.id);
               return (
                 <button
                   key={reciter.id}
@@ -78,13 +94,32 @@ export default function ReciterSelector({ reciters }: ReciterSelectorProps) {
                   <div className={`flex-shrink-0 w-3 h-3 rounded-full transition-colors ${
                     isActive ? 'bg-emerald-600' : 'bg-gray-300 dark:bg-slate-600'
                   }`} />
-                  <span className={`text-sm ${
+                  <span className={`text-sm flex-1 ${
                     isActive
                       ? 'font-bold text-emerald-700 dark:text-emerald-300'
                       : 'text-gray-700 dark:text-gray-300'
                   }`}>
                     {reciter.name}
                   </span>
+                  {syncStatus && (
+                    <span
+                      className={`flex-shrink-0 inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full font-medium ${
+                        syncStatus === 'qurancom'
+                          ? 'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300'
+                      }`}
+                      title={
+                        syncStatus === 'qurancom'
+                          ? 'مزامنة دقيقة عبر Quran.com'
+                          : 'مزامنة دقيقة عبر EveryAyah'
+                      }
+                    >
+                      <svg className="w-3 h-3" viewBox="0 0 20 20" fill="currentColor">
+                        <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
+                      </svg>
+                      مزامنة
+                    </span>
+                  )}
                 </button>
               );
             })}

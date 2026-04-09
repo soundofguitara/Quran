@@ -22,7 +22,7 @@ interface AyahDisplayProps {
 
 export default function AyahDisplay({ surahData }: AyahDisplayProps) {
   const { setAyah, play } = usePlayerStore();
-  const { activeAyah, getAyahStartTime } = useAyahSync({ surahData: surahData ? {
+  const { activeAyah, activeWord, getAyahStartTime } = useAyahSync({ surahData: surahData ? {
     number: surahData.number,
     ayahs: surahData.ayahs,
   } : null });
@@ -86,6 +86,7 @@ export default function AyahDisplay({ surahData }: AyahDisplayProps) {
               key={ayah.numberInSurah}
               ayah={ayah}
               isActive={ayah.numberInSurah === activeAyah}
+              activeWordIndex={ayah.numberInSurah === activeAyah ? activeWord : null}
               onClick={() => handleAyahClick(ayah.numberInSurah)}
               onDoubleClick={() => handleAyahDoubleClick(ayah.numberInSurah)}
             />
